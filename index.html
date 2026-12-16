@@ -222,6 +222,28 @@
   .key-row .seg .btn{ width:62px; font-size:16px; }
   .key-note{ font-size:12px; color:var(--text-dim); margin:6px 0 22px 0; max-width:440px; line-height:1.7; letter-spacing:0; }
 
+  /* ---- PC 키 설정 화면 ---- */
+  .kb-grid{ display:grid; grid-template-columns:1fr 1fr; column-gap:34px; row-gap:6px; margin-bottom:8px; }
+  .kb-row{ display:flex; align-items:center; gap:8px; padding:3px 0; border-bottom:1px solid rgba(216,180,99,0.12); }
+  .kb-row .kb-name{ width:86px; font-size:13px; letter-spacing:1px; color:var(--text-main); text-align:left; }
+  .kb-slot{
+    width:82px; height:30px; padding:0 4px; margin:0;
+    font-family:inherit; font-size:12px; letter-spacing:0.5px;
+    background:#241a14; color:var(--gold); border:1px solid rgba(216,180,99,0.55); border-radius:3px; cursor:pointer;
+    white-space:nowrap; overflow:hidden; text-overflow:ellipsis;
+  }
+  .kb-slot:hover{ border-color:var(--gold); background:#2f2219; }
+  .kb-slot.empty{ color:rgba(216,180,99,0.35); border-style:dashed; }
+  .kb-slot.wait{ background:#3a2a1a; color:#fff; border-color:#ffe7a8; box-shadow:0 0 10px rgba(255,231,168,0.35); animation:kbBlink 0.9s ease-in-out infinite; }
+  .kb-slot.flash{ border-color:#ff8a7a; box-shadow:0 0 10px rgba(255,90,80,0.45); }
+  @keyframes kbBlink{ 50%{ opacity:0.55; } }
+  .kb-head{ display:flex; gap:8px; font-size:11px; color:var(--text-dim); letter-spacing:1px; margin-bottom:2px; }
+  .kb-head span{ width:82px; text-align:center; }
+  .kb-head span:first-child{ width:86px; }
+  .kb-status{ min-height:18px; font-size:12px; color:var(--text-dim); margin:6px 0 14px 0; letter-spacing:0; }
+  .kb-buttons{ display:flex; gap:12px; }
+  .kb-buttons .btn{ margin-top:0; width:150px; }
+
   /* ---- 모바일 버튼 레이어 (900x520 무대 좌표) ---- */
   #mobileControls{ position:absolute; left:0; top:0; width:900px; height:520px; pointer-events:none; z-index:4; display:none; }
   #mobileControls.show{ display:block; }
@@ -389,11 +411,11 @@
 
     <div class="skill-hud">
       <div class="skill" id="skillJ">
-        <div class="skill-key">J</div><div class="skill-name">찌르기</div>
+        <div class="skill-key" id="skillJKey">J</div><div class="skill-name">찌르기</div>
         <div class="skill-shade" id="skillJShade"></div><div class="skill-cd" id="skillJCd"></div>
       </div>
       <div class="skill" id="skillK">
-        <div class="skill-key">K</div><div class="skill-name">3단 베기</div>
+        <div class="skill-key" id="skillKKey">K</div><div class="skill-name">3단 베기</div>
         <div class="skill-shade" id="skillKShade"></div><div class="skill-cd" id="skillKCd"></div>
       </div>
     </div>
@@ -442,7 +464,7 @@
           <button class="btn small" id="ctlTabPc">PC</button>
           <button class="btn small" id="ctlTabMob">모바일</button>
         </div>
-        <table class="controls-table" id="ctlPc">
+        <table class="controls-table" id="ctlPc" data-static="1">
           <tr><td><span class="key">A</span> <span class="key">D</span></td><td>이동</td><td class="desc"></td></tr>
           <tr><td><span class="key">Space</span></td><td>점프</td><td class="desc"></td></tr>
           <tr><td><span class="key">S</span></td><td>발판 하강</td><td class="desc">발판 위에서 아래로 내려간다</td></tr>
@@ -469,8 +491,20 @@
         </div>
         <div class="key-note" id="keyNote"></div>
         <div class="menu-buttons">
+          <button class="btn" id="pcKeySetBtn">PC 키 설정</button>
           <button class="btn" id="mobileSetBtn">모바일 버튼 설정</button>
           <button class="btn" id="keyBackBtn">돌아가기</button>
+        </div>
+      </div>
+
+      <!-- PC 키 설정 화면 -->
+      <div class="screen" id="pcKeyScreen" hidden>
+        <h2 class="controls-title">PC 키 설정</h2>
+        <div class="kb-grid" id="kbGrid"></div>
+        <div class="kb-status" id="kbStatus"></div>
+        <div class="kb-buttons">
+          <button class="btn" id="kbResetBtn">기본값으로</button>
+          <button class="btn" id="kbBackBtn">돌아가기</button>
         </div>
       </div>
     </div>
@@ -776,14 +810,141 @@
   // ---------- input ----------
   const keys = {};
   const pressed = {}; // 이번에 "새로 눌린" 키 (꾹 누를 때의 자동 반복은 제외)
+
+  // ---- 키 설정 ----
+  // 게임 로직은 기본 키 이름(KeyA, KeyL …)으로 입력을 읽는다. 실제로 누른 키는 여기서
+  // 행동으로 바꾼 뒤, 그 행동의 기본 키 이름으로 keys/pressed에 기록한다.
+  // (모바일 버튼도 같은 기본 키 이름을 쓰므로 그대로 동작한다)
+  const KB_ACTIONS = [
+    {id:'left',    name:'왼쪽 이동',  canon:'KeyA',      def:['KeyA', '']},
+    {id:'right',   name:'오른쪽 이동', canon:'KeyD',      def:['KeyD', '']},
+    {id:'jump',    name:'점프',       canon:'Space',     def:['Space', '']},
+    {id:'down',    name:'발판 하강',   canon:'KeyS',      def:['KeyS', '']},
+    {id:'dodge',   name:'회피',       canon:'ShiftLeft', def:['ShiftLeft', 'ShiftRight']},
+    {id:'attack',  name:'공격',       canon:'KeyL',      def:['KeyL', '']},
+    {id:'thrust',  name:'찌르기',      canon:'KeyJ',      def:['KeyJ', '']},
+    {id:'combo',   name:'3단 베기',    canon:'KeyK',      def:['KeyK', '']},
+    {id:'restart', name:'재시작',      canon:'KeyR',      def:['KeyR', '']},
+  ];
+  const KB_STORE = 'grimhart_keybinds_v1';
+  const KB_RESERVED = ['Escape'];          // 일시정지·메뉴 닫기 전용
+  let kbBinds = kbLoad();                  // 행동 id -> [주 키, 보조 키]
+  let kbCodeMap = {};                      // 실제 키 -> 행동
+  const kbPhys = new Set();                // 지금 눌려 있는 실제 키
+  let kbCapture = null;                    // 키 설정 화면에서 입력을 기다리는 칸 {id, slot}
+  function kbDefaults(){ const o = {}; for(const a of KB_ACTIONS) o[a.id] = a.def.slice(); return o; }
+  function kbLoad(){
+    const d = kbDefaults();
+    try{
+      const raw = localStorage.getItem(KB_STORE);
+      if(raw){
+        const o = JSON.parse(raw);
+        for(const a of KB_ACTIONS){
+          if(Array.isArray(o[a.id])) d[a.id] = [0,1].map(i=>typeof o[a.id][i]==='string' && !KB_RESERVED.includes(o[a.id][i]) ? o[a.id][i] : '');
+        }
+      }
+    }catch(e){}
+    return d;
+  }
+  function kbSave(){ try{ localStorage.setItem(KB_STORE, JSON.stringify(kbBinds)); }catch(e){} }
+  function kbRebuild(){
+    kbCodeMap = {};
+    for(const a of KB_ACTIONS) for(const c of kbBinds[a.id]) if(c) kbCodeMap[c] = a;
+  }
+  kbRebuild();
+  function kbActionHeld(a){ for(const c of kbBinds[a.id]) if(c && kbPhys.has(c)) return true; return false; }
+  // 키 이름을 화면에 보여줄 글자로
+  const KB_MOUSE = {Mouse0:'좌클릭', Mouse1:'휠 클릭', Mouse2:'우클릭', Mouse3:'마우스 뒤로', Mouse4:'마우스 앞으로'};
+  function kbLabel(code){
+    if(!code) return '';
+    if(KB_MOUSE[code]) return KB_MOUSE[code];
+    const fixed = {Space:'Space', ShiftLeft:'왼쪽 Shift', ShiftRight:'오른쪽 Shift', ControlLeft:'왼쪽 Ctrl', ControlRight:'오른쪽 Ctrl',
+      AltLeft:'왼쪽 Alt', AltRight:'오른쪽 Alt', ArrowLeft:'←', ArrowRight:'→', ArrowUp:'↑', ArrowDown:'↓', Enter:'Enter', Tab:'Tab',
+      Backspace:'Backspace', CapsLock:'CapsLock', Semicolon:';', Quote:"'", Comma:',', Period:'.', Slash:'/', Backslash:'\\',
+      BracketLeft:'[', BracketRight:']', Minus:'-', Equal:'=', Backquote:'`', MetaLeft:'왼쪽 Win', MetaRight:'오른쪽 Win',
+      Insert:'Insert', Delete:'Delete', Home:'Home', End:'End', PageUp:'PageUp', PageDown:'PageDown', ContextMenu:'Menu'};
+    if(fixed[code]) return fixed[code];
+    if(/^Key[A-Z]$/.test(code)) return code.slice(3);
+    if(/^Digit\d$/.test(code)) return code.slice(5);
+    if(/^Numpad/.test(code)) return '숫자패드 '+code.slice(6).replace('Add','+').replace('Subtract','-').replace('Multiply','*').replace('Divide','/').replace('Decimal','.');
+    return code;
+  }
+  // 행동의 키 표시 (짧게): 주 키 / 보조 키
+  function kbShort(code){
+    const m = {ShiftLeft:'Shift', ShiftRight:'Shift', ControlLeft:'Ctrl', ControlRight:'Ctrl', AltLeft:'Alt', AltRight:'Alt'};
+    return m[code] || kbLabel(code);
+  }
+  function kbKeysOf(id){
+    const out = [];
+    for(const c of kbBinds[id]) if(c){ const l = kbShort(c); if(!out.includes(l)) out.push(l); }
+    return out;
+  }
+
+  function kbInGame(){ return started && !paused; }
+  // 키보드·마우스 버튼 공용: 눌림/뗌 → 행동
+  function kbPress(code, repeat){
+    const a = kbCodeMap[code];
+    if(!a) return false;
+    kbPhys.add(code);
+    if(!repeat) pressed[a.canon] = true;
+    keys[a.canon] = true;
+    if(a.id==='restart' && !repeat && kbInGame()) resetGame();
+    return true;
+  }
+  function kbRelease(code){
+    kbPhys.delete(code);
+    const a = kbCodeMap[code];
+    if(a) keys[a.canon] = kbActionHeld(a);
+  }
   window.addEventListener('keydown', e=>{
-    if(!e.repeat) pressed[e.code] = true;
-    keys[e.code] = true;
-    if(e.code==='Space') e.preventDefault();
+    if(kbCapture){ e.preventDefault(); kbCaptureKey(e.code); return; }
     if(e.code==='Escape'){ e.preventDefault(); onEscapeKey(); return; }
-    if(e.code==='KeyR' && started && !paused) resetGame();
+    // 게임에 쓰는 키는 브라우저 기본 동작(스크롤 등)을 막는다. 메뉴에서 버튼을 고르는 중엔 막지 않는다
+    if(kbPress(e.code, e.repeat) && kbInGame()) e.preventDefault();
   });
-  window.addEventListener('keyup', e=>{ keys[e.code]=false; });
+  window.addEventListener('keyup', e=>{ kbRelease(e.code); });
+
+  // ---- 마우스 버튼 (Mouse0 좌클릭 · Mouse1 휠 클릭 · Mouse2 우클릭 · Mouse3/4 옆 버튼) ----
+  // 터치 화면에서 손가락으로 누르면 브라우저가 마우스 클릭도 흉내 내므로, 터치 직후의 마우스 입력은 무시한다
+  let kbLastTouch = -1e9, kbEatClick = 0;
+  window.addEventListener('touchstart', ()=>{ kbLastTouch = performance.now(); }, {capture:true, passive:true});
+  function kbFromTouch(){ return performance.now() - kbLastTouch < 900; }
+  window.addEventListener('mousedown', e=>{
+    if(kbFromTouch()) return;
+    kbEatClick = 0;                              // 새로 누른 버튼의 click은 평소대로 처리한다
+    const code = 'Mouse'+e.button;
+    if(kbCapture){
+      // 키 설정 화면에서 입력을 기다리는 중: 누른 마우스 버튼을 그 칸에 넣는다
+      e.preventDefault(); e.stopPropagation();
+      kbEatClick = performance.now();          // 이어지는 click이 다른 버튼을 누르지 않도록
+      kbCaptureKey(code);
+      return;
+    }
+    if(!kbInGame()) return;                      // 메뉴에서는 평소처럼 클릭한다
+    if(kbPress(code, false)) e.preventDefault();
+  }, true);
+  window.addEventListener('mouseup', e=>{
+    if(kbFromTouch()) return;
+    const code = 'Mouse'+e.button;
+    if(kbPhys.has(code)) kbRelease(code);
+    // 옆 버튼(뒤로/앞으로)을 게임에 쓰면 브라우저가 페이지를 넘기지 않게 막는다
+    if((e.button===3 || e.button===4) && kbCodeMap[code] && (kbInGame() || kbCapture)) e.preventDefault();
+  }, true);
+  window.addEventListener('click', e=>{
+    if(kbEatClick && performance.now()-kbEatClick < 600){ kbEatClick = 0; e.preventDefault(); e.stopPropagation(); }
+  }, true);
+  window.addEventListener('auxclick', e=>{
+    if(kbEatClick && performance.now()-kbEatClick < 600){ e.preventDefault(); e.stopPropagation(); }
+  }, true);
+  // 우클릭 메뉴: 게임 중이거나 키 설정에서 입력을 기다리는 중엔 띄우지 않는다
+  window.addEventListener('contextmenu', e=>{
+    if(kbInGame() || kbCapture || (kbEatClick && performance.now()-kbEatClick < 600)) e.preventDefault();
+  });
+  // 창을 벗어나면 눌린 키를 모두 놓는다 (키가 눌린 채로 남지 않도록)
+  window.addEventListener('blur', ()=>{
+    kbPhys.clear();
+    for(const a of KB_ACTIONS) keys[a.canon] = false;
+  });
 
   // ---------- particles ----------
   let particles = [];
@@ -1023,6 +1184,7 @@
   }
 
   // ---------- entities ----------
+  const STAMINA_REGEN = 18*1.25;   // 초당 기력 회복량 (22.5, 기존 18의 125%)
   const player = {
     x: 220, y: GROUND_Y, w: 30, h: 54,
     vy: 0, grounded: true, onPlatform: false,
@@ -1488,7 +1650,7 @@
     pressed['KeyJ'] = false; pressed['KeyK'] = false;
 
     if(player.state!=='dodge'){
-      player.stamina = clamp(player.stamina + 18*dt, 0, player.maxStamina);
+      player.stamina = clamp(player.stamina + STAMINA_REGEN*dt, 0, player.maxStamina);
     }
 
     const wasGrounded = player.grounded;
@@ -6747,11 +6909,13 @@
   // ======================================================================
   const pauseScreen = document.getElementById('pauseScreen');
   const keyScreen = document.getElementById('keyScreen');
+  const pcKeyScreen = document.getElementById('pcKeyScreen');
   const mcPauseEl = document.getElementById('mcPause');
   let menuHome = 'title';   // 조작법/키 세팅에서 '돌아가기'를 누르면 돌아갈 곳 (title | pause)
   function menuHomeEl(){ return menuHome==='pause' ? pauseScreen : titleScreen; }
   function showMenuScreen(el){
-    for(const sc of [titleScreen, pauseScreen, controlsScreen, keyScreen]) sc.hidden = (sc!==el);
+    if(el!==pcKeyScreen) kbStopCapture();
+    for(const sc of [titleScreen, pauseScreen, controlsScreen, keyScreen, pcKeyScreen]) sc.hidden = (sc!==el);
   }
 
   function canPause(){
@@ -6791,6 +6955,7 @@
   }
   function onEscapeKey(){
     if(mcEditing) return;
+    if(!pcKeyScreen.hidden){ showMenuScreen(keyScreen); mcKeySync(); return; }
     if(paused){
       if(!pauseScreen.hidden) resumeGame();
       else showMenuScreen(pauseScreen);
@@ -6840,8 +7005,22 @@
     rows += ctlRow('일시정지 버튼 (우측 상단)', '일시정지', '조작 키 편집 · 다시하기 · 처음 화면');
     ctlMob.innerHTML = rows;
   }
+  function buildPcControlsTable(){
+    const k = (id)=>{ const ks = kbKeysOf(id); return ks.length ? ks.map(x=>'<span class="key">'+x+'</span>').join(' ') : '<span class="key">없음</span>'; };
+    let rows = '';
+    rows += ctlRow(k('left')+' '+k('right'), '이동', '');
+    rows += ctlRow(k('jump'), '점프', '');
+    rows += ctlRow(k('down'), '발판 하강', '발판 위에서 아래로 내려간다');
+    rows += ctlRow(k('attack'), '공격', '');
+    rows += ctlRow(k('thrust'), '찌르기', '0.5초간 누르고 있으면 강찌르기 · 평타/다른 스킬을 끊고 발동 · 쿨타임 1초');
+    rows += ctlRow(k('combo'), '3단 베기', '한 번 누르면 3연타 · 적의 공격을 끊는다 · 평타/다른 스킬을 끊고 발동 · 쿨타임 5초');
+    rows += ctlRow(k('dodge'), '회피 구르기', '기력 소모 · 잠시 무적');
+    rows += ctlRow('<span class="key">Esc</span>', '일시정지', '계속하기 · 조작법 · 조작 키 편집 · 다시하기 · 처음 화면');
+    rows += ctlRow(k('restart'), '재시작', '');
+    ctlPc.innerHTML = rows;
+  }
   function setControlsTab(mob){
-    if(mob) buildMobileControlsTable();
+    if(mob) buildMobileControlsTable(); else buildPcControlsTable();
     ctlPc.hidden = mob; ctlMob.hidden = !mob;
     ctlTabPc.classList.toggle('on', !mob); ctlTabMob.classList.toggle('on', mob);
   }
@@ -6908,6 +7087,106 @@
   mobOnBtn.addEventListener('click', ()=>{ mcSetMobile(true); mcOpenEditor(); });
   mobOffBtn.addEventListener('click', ()=>{ mcSetMobile(false); });
   mobileSetBtn.addEventListener('click', ()=>{ if(mcSaved.mobile) mcOpenEditor(); });
+
+  // ---- PC 키 설정 화면 ----
+  // 칸을 누르고 원하는 키를 누르면 바뀐다. 다른 행동이 쓰던 키면 두 칸의 키를 서로 맞바꾼다.
+  // 입력을 기다리는 중: Esc = 취소, Backspace/Delete = 그 칸 비우기
+  const kbGrid = document.getElementById('kbGrid');
+  const kbStatus = document.getElementById('kbStatus');
+  const skillJKeyEl = document.getElementById('skillJKey'), skillKKeyEl = document.getElementById('skillKKey');
+  const KB_HINT = '바꿀 칸을 누른 뒤 원하는 키를 누르거나 마우스 버튼을 클릭하세요. 행동마다 2개까지 쓸 수 있습니다.';
+  function kbRefreshHud(){
+    skillJKeyEl.textContent = kbKeysOf('thrust')[0] || '-';
+    skillKKeyEl.textContent = kbKeysOf('combo')[0] || '-';
+  }
+  function kbBuild(){
+    let html = '';
+    const head = '<div class="kb-head"><span></span><span>주 키</span><span>보조 키</span></div>';
+    html += head + head;
+    for(const a of KB_ACTIONS){
+      html += '<div class="kb-row"><span class="kb-name">'+a.name+'</span>';
+      for(let i=0;i<2;i++){
+        const c = kbBinds[a.id][i];
+        const wait = kbCapture && kbCapture.id===a.id && kbCapture.slot===i;
+        html += '<button class="kb-slot'+(wait?' wait':'')+(c||wait?'':' empty')+'" data-id="'+a.id+'" data-slot="'+i+'">'+
+          (wait ? '키 / 클릭' : (c ? kbLabel(c) : '없음'))+'</button>';
+      }
+      html += '</div>';
+    }
+    kbGrid.innerHTML = html;
+    kbRefreshHud();
+  }
+  function kbFlash(id, slot){
+    const el = kbGrid.querySelector('.kb-slot[data-id="'+id+'"][data-slot="'+slot+'"]');
+    if(!el) return;
+    el.classList.add('flash');
+    setTimeout(()=>el.classList.remove('flash'), 900);
+  }
+  function kbStopCapture(){
+    if(!kbCapture) return;
+    kbCapture = null;
+    if(!pcKeyScreen.hidden) kbBuild();
+  }
+  function kbCaptureKey(code){
+    const cap = kbCapture;
+    kbCapture = null;
+    const act = KB_ACTIONS.find(a=>a.id===cap.id);
+    if(code==='Escape'){ kbStatus.textContent = '취소했습니다.'; kbBuild(); return; }
+    if(code==='Backspace' || code==='Delete'){
+      kbBinds[cap.id][cap.slot] = '';
+      kbStatus.textContent = act.name+'의 '+(cap.slot ? '보조' : '주')+' 키를 비웠습니다.';
+    } else {
+      const prev = kbBinds[cap.id][cap.slot];
+      let swapped = null;
+      for(const a of KB_ACTIONS){
+        for(let i=0;i<2;i++){
+          if(kbBinds[a.id][i]===code && !(a.id===cap.id && i===cap.slot)){
+            if(a.id===cap.id){ kbBinds[a.id][i] = prev; }      // 같은 행동의 다른 칸이면 두 칸을 맞바꾼다
+            else { kbBinds[a.id][i] = prev; swapped = {a, i}; }
+          }
+        }
+      }
+      kbBinds[cap.id][cap.slot] = code;
+      if(swapped){
+        kbStatus.textContent = act.name+': '+kbLabel(code)+'  ·  '+swapped.a.name+': '+(prev ? kbLabel(prev) : '없음')+'  (서로 맞바꿈)';
+      } else kbStatus.textContent = act.name+': '+kbLabel(code);
+      kbRebuild(); kbSave(); kbBuild();
+      if(swapped) kbFlash(swapped.a.id, swapped.i);
+      kbWarnEmpty();
+      return;
+    }
+    kbRebuild(); kbSave(); kbBuild();
+    kbWarnEmpty();
+  }
+  function kbWarnEmpty(){
+    const none = KB_ACTIONS.filter(a=>!kbBinds[a.id][0] && !kbBinds[a.id][1]).map(a=>a.name);
+    if(none.length) kbStatus.textContent += '  (키가 없는 행동: '+none.join(', ')+')';
+  }
+  kbGrid.addEventListener('click', ev=>{
+    const b = ev.target.closest('.kb-slot');
+    if(!b) return;
+    const id = b.dataset.id, slot = +b.dataset.slot;
+    if(kbCapture && kbCapture.id===id && kbCapture.slot===slot){ kbStopCapture(); kbStatus.textContent = KB_HINT; return; }
+    kbCapture = {id, slot};
+    kbStatus.textContent = '키를 누르거나 마우스 버튼을 클릭하세요 — Esc: 취소 · Backspace: 비우기';
+    kbBuild();
+    b.blur();
+  });
+  function openPcKeys(){
+    kbCapture = null;
+    kbStatus.textContent = KB_HINT;
+    showMenuScreen(pcKeyScreen);
+    kbBuild();
+  }
+  document.getElementById('pcKeySetBtn').addEventListener('click', openPcKeys);
+  document.getElementById('kbBackBtn').addEventListener('click', ()=>{ showMenuScreen(keyScreen); mcKeySync(); });
+  document.getElementById('kbResetBtn').addEventListener('click', ()=>{
+    kbCapture = null;
+    kbBinds = kbDefaults();
+    kbRebuild(); kbSave(); kbBuild();
+    kbStatus.textContent = '기본 키로 되돌렸습니다.';
+  });
+  kbRefreshHud();
 
   // ---- 모바일 조작 설정 화면 ----
   const meEl = document.getElementById('mobileEditor');
