@@ -568,7 +568,10 @@
   const ARROW_SPEED = 560, ARROW_RANGE = 520, ARCHER_SHOOT_RANGE = 440;
 
   const GRAVITY = 1700;
-  const JUMP_VELOCITY = -700;
+  // 점프 높이 = v²/(2g). 1700 중력에서 -700은 약 144px → -565는 약 94px (50px 낮춤)
+  const JUMP_VELOCITY = -565;
+  const AIR_JUMPS = 1;            // 공중에서 한 번 더 뛸 수 있다 (2단 점프)
+  const COYOTE_TIME = 0.1;        // 발판 끝에서 떨어진 직후에도 이 시간 동안은 땅 점프가 된다
 
   // ---- 보스 공격 판정 ----
   // 예고 표시와 실제 피격 판정은 같은 범위 함수(slamRect, chargeRect ...)를 사용한다.
@@ -1361,7 +1364,7 @@
       x:640, y:GROUND_Y, vy:0, grounded:true, onPlatform:false, surface:null, playerSurface:null,
       w:P1_W, h:P1_H, hp:P1_HP, maxHp:P1_HP, phase:1,
       state:'idle', stateTime:0, aiTimer:0.9, facing:-1, flashTime:0, stunTime:0,
-      swingFx:0, swingMax:0.16, swingKind:'front', hitByAttackId:-1, lastSkill:null, cntA:0, cntD:0, walking:false,
+      swingFx:0, swingMax:0.16, swingKind:'front', hitByAttackId:-1, lastSkill:null, cntA:0, cntD:0, p2Count:0, walking:false,
     });
     enraged = false;
     resetBossPlatforms();
@@ -1469,6 +1472,42 @@
     const x = player.facing>0 ? player.x : player.x - reach;
     return {x, y: player.y - player.h*0.85, w: reach, h: player.h*0.6};
   }
+  // 베기 판정: 칼이 휘둘러지는 궤적(어깨를 중심으로 한 부채꼴)과 같은 모양.
+  // 그림의 초승달 궤적(drawCrescent)과 중심·반지름·각도가 같다 (각도는 바라보는 방향 기준, 위가 음수)
+  const SLASH_A0 = -1.4, SLASH_A1 = 0.9;
+  function playerSlashArea(reach){
+    return {sector:true, cx: player.x + player.facing*9, cy: player.y - 45, r: reach, a0: SLASH_A0, a1: SLASH_A1, f: player.facing};
+  }
+  // 찌르기 판정: 칼이 뻗는 높이(어깨 높이)를 중심으로 위아래 band 만큼
+  function playerThrustArea(reach, band){
+    const x = player.facing>0 ? player.x : player.x - reach;
+    return {x, y: player.y - 45 - band, w: reach, h: band*2};
+  }
+  function inSector(sec, px, py){
+    const lx = (px - sec.cx)*sec.f, ly = py - sec.cy;
+    if(lx*lx + ly*ly > sec.r*sec.r) return false;
+    const a = Math.atan2(ly, lx);
+    return a >= sec.a0 && a <= sec.a1;
+  }
+  function sectorHitsRect(sec, x, y, w, h){
+    if(sec.cx>=x && sec.cx<=x+w && sec.cy>=y && sec.cy<=y+h) return true;
+    // 대상 상자 안의 점들이 부채꼴 안에 있는지
+    for(let i=0;i<=6;i++) for(let j=0;j<=6;j++){
+      if(inSector(sec, x + w*i/6, y + h*j/6)) return true;
+    }
+    // 부채꼴 가장자리(호와 양 끝 반지름)의 점들이 상자 안에 있는지 (상자가 작을 때)
+    const inBox = (px,py)=> px>=x && px<=x+w && py>=y && py<=y+h;
+    for(let i=0;i<=16;i++){
+      const a = sec.a0 + (sec.a1-sec.a0)*i/16;
+      for(const k of [1, 0.5]){
+        if(inBox(sec.cx + Math.cos(a)*sec.r*k*sec.f, sec.cy + Math.sin(a)*sec.r*k)) return true;
+      }
+    }
+    return false;
+  }
+  function hbOverlap(hb, x, y, w, h){
+    return hb.sector ? sectorHitsRect(hb, x, y, w, h) : rectsOverlap(hb.x,hb.y,hb.w,hb.h,x,y,w,h);
+  }
 
   // 평타/J/K 공용 타격 처리. 같은 attackId로는 같은 대상을 한 번만 때린다.
   // 반환: 'blocked'(방패에 막힘) / 'hit' / null. 수문장을 맞혔으면 lastHitMidboss = true
@@ -1479,7 +1518,7 @@
       for(const g of grunts){
         if(g.state==='dead' || g.hitByAttackId===player.attackId) continue;
         const gb = gruntHurtbox(g);
-        if(rectsOverlap(hb.x,hb.y,hb.w,hb.h,gb.x,gb.y,gb.w,gb.h)){
+        if(hbOverlap(hb,gb.x,gb.y,gb.w,gb.h)){
           g.hitByAttackId = player.attackId;
           damageGrunt(g, dmg);
           result = 'hit';
@@ -1488,7 +1527,7 @@
       const mb = midboss;
       if(!mb.dormant && mb.state!=='dead' && mb.hitByAttackId!==player.attackId){
         const mbb = midbossHurtbox();
-        if(rectsOverlap(hb.x,hb.y,hb.w,hb.h,mbb.x,mbb.y,mbb.w,mbb.h)){
+        if(hbOverlap(hb,mbb.x,mbb.y,mbb.w,mbb.h)){
           mb.hitByAttackId = player.attackId;
           damageMidboss(dmg);
           result = 'hit';
@@ -1497,7 +1536,7 @@
       }
     } else if(boss.state!=='dead' && boss.state!=='transform' && boss.hitByAttackId!==player.attackId){
       const bb = bossHurtbox();
-      if(rectsOverlap(hb.x,hb.y,hb.w,hb.h,bb.x,bb.y,bb.w,bb.h)){
+      if(hbOverlap(hb,bb.x,bb.y,bb.w,bb.h)){
         boss.hitByAttackId = player.attackId;
         if(boss.state==='guard'){
           blockedHit();
@@ -1655,6 +1694,13 @@
 
     const wasGrounded = player.grounded;
     updateVerticalPhysics(player, dt);
+    // 코요테 타임: 땅을 디디고 있으면 계속 채워지고, 떨어지면 줄어든다
+    if(player.grounded){ player.coyote = COYOTE_TIME; player.airJumps = AIR_JUMPS; }
+    else player.coyote = Math.max(0, (player.coyote||0) - dt);
+    // 점프 키를 '새로' 눌렀는지 (2단 점프는 새로 눌러야 나간다)
+    const jumpHeld = !!keys['Space'];
+    const jumpEdge = jumpHeld && !player.jumpHeldPrev;
+    player.jumpHeldPrev = jumpHeld;
     if(!wasGrounded && player.grounded){
       spawnSnowPuff(player.x, player.y, 8); // 착지 먼지
     }
@@ -1708,7 +1754,7 @@
       const dur=0.38;
       if(player.stateTime>0.12 && player.stateTime<0.26){
         // 관문의 적들은 한 번의 공격으로 여러 명을 동시에 맞힐 수 있다 (같은 적을 두 번 맞히지는 않음)
-        applyPlayerHit(playerAttackHitbox(PLAYER_ATTACK_REACH), PLAYER_DAMAGE);
+        applyPlayerHit(playerSlashArea(PLAYER_ATTACK_REACH), PLAYER_DAMAGE);
       }
       if(player.stateTime>dur){ player.state='idle'; player.stateTime=0; }
       return;
@@ -1749,7 +1795,8 @@
       }
       // 돌진하는 동안 칼끝 앞쪽에 판정이 계속 유지된다
       if(dashing){
-        const hb = playerAttackHitbox(strong ? THRUST_STRONG_REACH : THRUST_REACH);
+        // 칼이 어깨 높이로 곧게 뻗으므로 판정도 그 높이에 맞춘다 (강찌르기는 불꽃 날만큼 더 두껍다)
+        const hb = playerThrustArea(strong ? THRUST_STRONG_REACH : THRUST_REACH, strong ? 24 : 18);
         const res = applyPlayerHit(hb, strong ? THRUST_STRONG_DAMAGE : THRUST_DAMAGE);
         if(res==='blocked') player.thrustTraveled = player.thrustDist; // 방패에 막히면 멈춘다
         if(res==='hit' && strong) addShake(7);
@@ -1784,7 +1831,7 @@
       }
 
       if(player.stateTime>def.hitStart && player.stateTime<def.hitEnd){
-        const res = applyPlayerHit(playerAttackHitbox(def.reach), def.dmg);
+        const res = applyPlayerHit(playerSlashArea(def.reach), def.dmg);
         if(res==='hit' && step===3) addShake(8);
         if(res==='hit'){
           if(stageIndex===1) staggerBoss(COMBO_BOSS_STAGGER);
@@ -1814,15 +1861,24 @@
       player.state='idle';
     }
 
-    if(keys['Space'] && player.grounded){
+    if(keys['Space'] && (player.grounded || player.coyote>0)){
+      // 땅 점프 (발판에서 막 떨어진 직후 코요테 타임 안에도 땅 점프로 친다)
       player.vy = JUMP_VELOCITY;
       player.grounded = false;
       player.onPlatform = false;
+      player.coyote = 0;
       spawnSnowPuff(player.x, player.y, 6);
+    } else if(jumpEdge && !player.grounded && (player.airJumps||0) > 0){
+      // 2단 점프
+      player.airJumps--;
+      player.vy = JUMP_VELOCITY;
+      spawnSnowPuff(player.x, player.y, 5);
+      spawnRing(player.x, player.y-4, 4, 22, '#cfe2ff', 0.2, 2);
     } else if(keys['KeyS'] && player.grounded && player.onPlatform){
       // 발판 위에서만 아래로 바로 내려갈 수 있다 (기본 지면은 대상이 아님)
       player.grounded = false;
       player.onPlatform = false;
+      player.coyote = 0;
       player.y += 3;
       player.vy = 240;
       spawnSnowPuff(player.x, player.y, 5);
@@ -2918,7 +2974,7 @@
     boss.w = P2_W; boss.h = P2_H;
     boss.maxHp = P2_HP; boss.hp = P2_HP;
     boss.y = GROUND_Y; boss.vy = 0; boss.surface = null;
-    boss.cntA = 0; boss.cntD = 0; boss.lastSkill = null;
+    boss.cntA = 0; boss.cntD = 0; boss.p2Count = 0; boss.lastSkill = null;
     for(const p of BOSS_PLATFORMS){ p.rise=0; p.broken=0; p.regen=1; }
     bossNameEl.textContent = '그림하르트 — 굶주린 흑랑';
     phaseBanner.style.color = FX2B; phaseBanner.style.textShadow = '0 0 16px rgba(217,42,38,0.8)';
@@ -2938,7 +2994,7 @@
   function staggerBoss(t){
     const st = boss.state;
     if(st==='dead' || st==='transform' || st==='guard') return;
-    if(boss.phase===2 && !B_INTERRUPTIBLE.includes(st) && st!=='idle' && st!=='recover'){
+    if(boss.phase===2 && !B_INTERRUPTIBLE.includes(st) && st!=='idle' && st!=='recover' && st!=='rest'){
       addFloatText(boss.x, boss.y-boss.h-24, '저지 불가', '#ff8a8a', 15);
       return;
     }
@@ -3149,7 +3205,16 @@
   // ====================== 2페이즈 ======================
   const P2_CHASE_SKILLS = ['slash','thrust','rush'];   // 플레이어가 다른 발판에 있으면 쫓아가서 쓰는 기술
 
+  // 스킬 6개를 쓸 때마다 4초간 숨을 고르며 아무것도 하지 않는다 (마음 놓고 때릴 틈)
+  const P2_REST_EVERY = 6, P2_REST_TIME = 4.0;
   function p2Choose(){
+    if((boss.p2Count||0) >= P2_REST_EVERY){
+      boss.p2Count = 0;
+      boss.state = 'rest'; boss.stateTime = 0;
+      faceBossTowardPlayer();
+      addFloatText(boss.x, boss.y-boss.h-18, '숨을 고른다', '#d8d2c6', 15);
+      return;
+    }
     // 강하: 다른 스킬을 4회 이상 쓴 뒤 50% / 난무·검기 난무: 3회 이상 쓴 뒤 50%
     if(boss.cntD>=4 && Math.random()<0.5){
       boss.cntD = 0; boss.cntA++;
@@ -3173,6 +3238,7 @@
 
   function p2Start(skill){
     boss.lastSkill = skill;
+    boss.p2Count = (boss.p2Count||0) + 1;
     boss.stateTime = 0;
     if(P2_CHASE_SKILLS.includes(skill) && boss.playerSurface !== boss.surface){
       const target = boss.playerSurface, b = bBounds(target);
@@ -3311,6 +3377,7 @@
       return;
     }
     if(st==='recover'){ if(t>0.3 && boss.grounded) bToIdle(); return; }
+    if(st==='rest'){ if(t>P2_REST_TIME){ bToIdle(); boss.aiTimer = 0.25; } return; }
 
     if(st==='hop'){ if(hopStep()) p2Begin(boss._hopSkill); return; }
 
@@ -5905,6 +5972,7 @@
     else if(st==='storm_tele' || st==='storm_gap'){ hx = 24; hy = -132; sa = -Math.PI/2; headUp = 6; }
     else if(st==='dive_up' || st==='dive_track' || st==='dive_fall'){ hx = 22; hy = -70; sa = Math.PI/2; crouch = -6; }
     else if(st==='dive_land'){ hx = 30; hy = -60; sa = Math.PI/2 - 0.2; crouch = 14; }
+    else if(st==='rest'){ const br = Math.sin(t*5.5); hx = 34; hy = -72 + br*2; sa = Math.PI/2 - 0.12; crouch = 16 + br*2.5; headUp = -10; }
     else if(st==='transform'){
       if(t < TR_SPLIT+0.6){ hx = 16; hy = -146; sa = -1.75; }
       headUp = 16*trRoar(t);
@@ -6541,7 +6609,7 @@
         }
         // 숨을 몰아쉰다
         amb.bBreath += dt;
-        if(amb.bBreath > 1.5 && (boss.state==='idle' || boss.state==='recover')){
+        if(amb.bBreath > (boss.state==='rest' ? 0.55 : 1.5) && (boss.state==='idle' || boss.state==='recover' || boss.state==='rest')){
           amb.bBreath = 0;
           for(let i=0;i<4;i++) particles.push({x:boss.x+boss.facing*(34+i*3), y:boss.y-boss.h*0.72, vx:boss.facing*(26+Math.random()*20), vy:-4-Math.random()*10,
             life:0.8+Math.random()*0.3, maxLife:1.1, color:'#e9d6d6', size:2.2+Math.random()*2, g:-10, puff:true, drag:0.2});
@@ -7009,7 +7077,7 @@
     const k = (id)=>{ const ks = kbKeysOf(id); return ks.length ? ks.map(x=>'<span class="key">'+x+'</span>').join(' ') : '<span class="key">없음</span>'; };
     let rows = '';
     rows += ctlRow(k('left')+' '+k('right'), '이동', '');
-    rows += ctlRow(k('jump'), '점프', '');
+    rows += ctlRow(k('jump'), '점프', '공중에서 한 번 더 누르면 2단 점프');
     rows += ctlRow(k('down'), '발판 하강', '발판 위에서 아래로 내려간다');
     rows += ctlRow(k('attack'), '공격', '');
     rows += ctlRow(k('thrust'), '찌르기', '0.5초간 누르고 있으면 강찌르기 · 평타/다른 스킬을 끊고 발동 · 쿨타임 1초');
